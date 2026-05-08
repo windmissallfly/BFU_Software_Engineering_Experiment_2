@@ -1,0 +1,127 @@
+@startuml L3_Component_Member
+!include C4-PlantUML/C4_Component.puml
+
+title Member-Svc 组件视图 —— L3 Component（统一会员服务）
+
+LAYOUT_WITH_LEGEND()
+LAYOUT_TOP_DOWN()
+
+' 上游 / 下游容器
+Container(gateway,  "API 网关",       "Spring Cloud Gateway")
+Container(bff,      "BFF 聚合层",     "NestJS")
+Container(opsConsole,"运营控制台",    "React Admin")
+ContainerDb(memberDb,"会员主库",      "MySQL 8.0 主备 + 只读")
+ContainerDb(cache,   "Redis 7",      "Token / 等级 / 限流")
+ContainerDb(vault,   "PII 金库",      "HashiCorp Vault + KMS")
+ContainerQueue(mq,   "RocketMQ 5",    "MemberRegistered / LevelChanged …")
+Container(idp,       "OIDC 身份方",   "微信 / Apple")
+Container(reservationSvc,"Reservation-Svc","Spring Boot 3")
+Container(orderSvc,      "Order-Svc",      "Spring Boot 3")
+Container(opsAnalytics,  "Ops-Svc",        ".NET 8")
+
+System_Boundary(member, "Member-Svc · 统一会员服务") {
+
+  Component(authCtrl,    "AuthController",            "Spring MVC",         "OIDC / OAuth2 登录、Token 刷新、登出（FR-012）")
+  Component(profileCtrl, "ProfileController",         "Spring MVC",         "会员资料 CRUD、地址簿、偏好标签")
+  Component(pointsCtrl,  "PointsController",          "Spring MVC",         "积分查询/消费/退还（FR-012 跨店通用）")
+  Component(levelCtrl,   "LevelController",           "Spring MVC",         "会员等级查询、权益清单（FR-025）")
+  Component(adminCtrl,   "AdminMemberController",     "Spring MVC",         "运营侧批量操作 + 数据导出（受 RBAC 保护）")
+
+  Component(loginHandler,"LoginCommandHandler",       "Spring Service",     "口令 + 第三方 OIDC 双轨；失败计数与风控")
+  Component(registerHandler,"RegisterCommandHandler", "Spring Service",     "注册流程：手机号→OTP→建档→发券")
+  Component(pointsHandler,"PointsCommandHandler",     "Spring Service",     "积分账本写入：双写一致 + 反熵补偿")
+  Component(levelHandler, "LevelDomainService",       "DDD Service",        "等级规则引擎，FR-025 自动升级")
+  Component(consentHandler,"ConsentManager",          "Spring Service",     "PIPL 同意书：跨境/营销/AI 用途分项授权")
+
+  Component(jwtIssuer,   "JwtIssuer",                 "Nimbus JOSE",        "签发 RS256 JWT；引用 KMS 私钥")
+  Component(rbac,        "RbacEvaluator",             "Spring Security",    "角色：顾客/店员/店长/管家/运营（FR-024）")
+  Component(abac,        "AbacPolicyEvaluator",       "Casbin",             "数据范围策略：店长仅本门店、管家仅本店猫咪")
+  Component(piiVault,    "PiiVault",                  "Vault SDK + AES-GCM","字段级加密：手机号、身份证、姓名（NFR-006）")
+  Component(blacklist,   "BlacklistChecker",          "Spring Service",     "对接 Cat-Svc 黑名单（FR-030）")
+
+  ComponentDb(memberRepo,"MemberRepository",          "Spring Data JPA",    "Member 聚合根读写（按 user_id 分库分表）")
+  ComponentDb(pointsRepo,"PointsLedgerRepository",    "Spring Data JPA",    "事件溯源积分账本，append-only")
+  ComponentDb(levelRepo, "LevelRulesRepository",      "Spring Data JPA",    "等级阈值与权益规则配置")
+  ComponentDb(tokenStore,"TokenStore",                "Redis Hash",         "Refresh Token 黑名单与会话索引")
+
+  Component(eventPub,    "DomainEventPublisher",      "RocketMQ Producer",  "MemberRegistered / LevelChanged / PointsAdjusted")
+  Component(eventSub,    "EventSubscriber",           "RocketMQ Consumer",  "订阅 OrderPaid 触发积分入账，CatBlackListed 拉黑")
+
+  Component(audit,       "AuditLogger",               "Spring AOP",         "登录、PII 解密、跨境调阅审计（NFR-007）")
+  Component(metrics,     "MetricsExporter",           "Micrometer · OTel",  "登录成功率、解密 RT、风控拦截率")
+  Component(rateLimiter, "RateLimiter",               "Sentinel",           "登录 / OTP 防暴破")
+}
+
+' --- 入口 ---
+Rel(gateway, authCtrl,    "REST + JWT",     "HTTPS")
+Rel(gateway, idp,         "OIDC 回调",      "HTTPS")
+Rel(idp,     authCtrl,    "code 交换 token","OIDC")
+Rel(bff,     profileCtrl, "REST",           "HTTPS")
+Rel(bff,     pointsCtrl,  "REST",           "HTTPS")
+Rel(bff,     levelCtrl,   "REST",           "HTTPS")
+Rel(opsConsole, adminCtrl,"REST + RBAC",    "HTTPS")
+
+' --- Controller → Handler ---
+Rel(authCtrl,    loginHandler,    "login(cmd)")
+Rel(authCtrl,    registerHandler, "register(cmd)")
+Rel(profileCtrl, consentHandler,  "授权读写")
+Rel(pointsCtrl,  pointsHandler,   "spend/earn(cmd)")
+Rel(levelCtrl,   levelHandler,    "evaluate(member)")
+
+' --- Handler → 安全/Domain ---
+Rel(loginHandler, rateLimiter, "登录限流")
+Rel(loginHandler, jwtIssuer,   "签发 Token")
+Rel(loginHandler, tokenStore,  "存放 Refresh")
+Rel(loginHandler, piiVault,    "解密手机号比对")
+Rel(loginHandler, blacklist,   "黑名单校验")
+Rel(registerHandler, piiVault, "加密手机号写入")
+Rel(registerHandler, eventPub, "MemberRegistered")
+Rel(pointsHandler,  pointsRepo,"append")
+Rel(levelHandler,   levelRepo, "load 规则")
+Rel(levelHandler,   eventPub,  "LevelChanged")
+
+' --- 鉴权 ---
+Rel(adminCtrl, rbac,   "角色判定")
+Rel(adminCtrl, abac,   "数据范围判定")
+Rel(rbac,      cache,  "缓存角色")
+Rel(abac,      cache,  "缓存策略")
+
+' --- 持久化 ---
+Rel(loginHandler,    memberRepo, "load / lock")
+Rel(registerHandler, memberRepo, "save")
+Rel(memberRepo, memberDb, "JDBC")
+Rel(pointsRepo, memberDb, "JDBC")
+Rel(levelRepo,  memberDb, "JDBC")
+Rel(piiVault,   vault,    "gRPC mTLS")
+
+' --- 事件 ---
+Rel(eventPub, mq, "MemberRegistered / LevelChanged / PointsAdjusted", "RocketMQ")
+Rel(mq, eventSub, "OrderPaid / CatBlackListed",                       "RocketMQ")
+Rel(eventSub, pointsHandler, "驱动入账")
+Rel(eventSub, blacklist,     "更新黑名单缓存")
+Rel(mq, opsAnalytics, "投影会员维度报表",  "RocketMQ")
+
+' --- 横切 ---
+Rel(authCtrl,    audit,   "AOP")
+Rel(profileCtrl, audit,   "AOP")
+Rel(authCtrl,    metrics, "采集")
+
+' --- 与其它聚合的协作 ---
+Rel(reservationSvc, profileCtrl, "校验会员有效性", "REST")
+Rel(orderSvc,       pointsCtrl,  "下单后积分入账", "REST")
+
+note right of piiVault
+  **PII 三道防线**
+  ① 落库前 AES-256-GCM 加密
+  ② 解密走 Vault 短期凭证
+  ③ 解密 RT、调用方 Trace 全留痕
+end note
+
+note bottom of consentHandler
+  **PIPL 合规**
+  • 注册时获取分项同意（营销 / 跨境 / AI）
+  • 每次跨境数据请求做 ConsentCheck
+  • 撤回同意 24h 内停止数据出境
+end note
+
+@enduml

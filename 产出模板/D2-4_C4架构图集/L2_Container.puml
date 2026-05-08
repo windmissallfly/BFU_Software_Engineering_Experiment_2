@@ -1,0 +1,150 @@
+@startuml L2_Container
+!include C4-PlantUML/C4_Container.puml
+
+title NekoCafé 智慧餐饮预约平台 —— L2 Container（容器图）
+
+LAYOUT_WITH_LEGEND()
+LAYOUT_TOP_DOWN()
+
+' ===================== 用户 =====================
+Person(customer, "顾客",    "App / 小程序 / Web")
+Person(staff,    "店员/店长/管家", "店员 PWA · 店长后台 · 管家小程序")
+Person(ops,      "总部运营",  "运营控制台")
+
+System_Boundary(neko, "NekoCafé 智慧餐饮平台") {
+
+  ' ============ 接入层 / Front-end ============
+  Container(miniProgram, "小程序前端",     "微信小程序 · Taro 4",     "顾客主入口：浏览/预约/点单/分享")
+  Container(mobileApp,   "移动端 App",     "Flutter 3.22",           "面向品牌会员的 iOS / Android 客户端")
+  Container(webH5,       "H5 / Web 站点",  "Vue 3 + Vite",           "二维码点单页 + 门店落地页 + 海报分享")
+  Container(staffPwa,    "店员/店长 PWA",  "React 18 + PWA",         "桌位看板、核销、换桌、排班、退款审核")
+  Container(opsConsole,  "运营控制台",     "React 18 Admin",         "营销、菜品、权限、跨店报表、AI 数据")
+
+  ' ============ 边缘 / Edge ============
+  Container(cdn,     "CDN / 边缘节点",  "阿里云 CDN + WAF",  "静态资源加速 · 抗 CC · 国内/海外双域")
+  Container(gateway, "API 网关",       "Spring Cloud Gateway · Sentinel",\
+            "统一鉴权(JWT) · 限流降级 · 灰度路由 · OpenAPI 聚合")
+  Container(bff,     "BFF 聚合层",     "Node.js 20 · NestJS",\
+            "面向小程序/App 的 REST/GraphQL 适配，聚合多服务字段，减少端侧请求次数")
+
+  ' ============ 业务微服务（Bounded Context） ============
+  Container(memberSvc,    "会员服务 Member-Svc",      "Java 17 · Spring Boot 3",\
+            "注册登录、积分、等级、PII 金库、统一用户档案")
+  Container(reservationSvc,"预约服务 Reservation-Svc","Java 17 · Spring Boot 3",\
+            "桌位预约、排号、取消、改签；分布式锁与 Saga")
+  Container(orderSvc,     "点单服务 Order-Svc",       "Java 17 · Spring Boot 3",\
+            "购物车、扫码点单、订单状态机、退款工单")
+  Container(payIntegSvc,  "支付聚合服务 Payment-Svc", "Go 1.22",\
+            "聚合微信/支付宝/银联，对账、回调幂等、异常补偿")
+  Container(storeSvc,     "门店与桌位 Store-Svc",     "Java 17 · Spring Boot 3",\
+            "门店、桌位、营业日历、座位状态、店员排班")
+  Container(catSvc,       "猫咪服务 Cat-Svc",         "Python 3.12 · FastAPI",\
+            "猫咪档案、健康打卡、疲劳预警、黑名单")
+  Container(recSvc,       "AI 推荐服务 Rec-Svc",      "Python 3.12 · FastAPI",\
+            "套餐与桌位偏好打分、A/B 实验、转化率回流")
+  Container(opsAnalytics, "运营与分析 Ops-Svc",       ".NET 8 · ASP.NET Core",\
+            "菜品库下发、营销发券、跨店报表、CQRS 读模型")
+  Container(notifySvc,    "通知服务 Notify-Svc",      "Go 1.22",\
+            "短信/邮件/App-Push/小程序订阅消息，模板化与重试")
+
+  ' ============ 数据存储 ============
+  ContainerDb(memberDb,    "会员主库",         "MySQL 8.0 (主备+只读)", "会员资料、密码 Hash、积分账本(分库分表)")
+  ContainerDb(reservationDb,"预约库",          "MySQL 8.0 (分片)",      "预约单、桌位时段锁记录")
+  ContainerDb(orderDb,     "订单库",           "MySQL 8.0 (分片)",      "订单、菜品快照、支付流水")
+  ContainerDb(storeDb,     "门店库",           "PostgreSQL 16",         "门店、桌位、PostGIS 地理位置")
+  ContainerDb(catDb,       "猫咪档案库",       "MongoDB 7.0",           "非结构化档案/健康记录/媒体引用")
+  ContainerDb(opsDb,       "分析读模型",       "Elasticsearch 8 + ClickHouse 23",\
+              "运营报表、AI 转化、热力图（CQRS 读侧）")
+  ContainerDb(cache,       "缓存与分布式锁",    "Redis 7 Cluster",       "Token、排号队列、桌位时段乐观锁")
+  ContainerDb(oss,         "对象存储",         "阿里云 OSS / S3",        "菜品图、猫咪照片、海报、合规归档")
+  ContainerDb(vault,       "PII 金库",         "HashiCorp Vault + KMS",  "AES-256 字段级加密、密钥轮换")
+
+  ' ============ 异步与可观测 ============
+  ContainerQueue(mq,       "消息总线",   "Apache RocketMQ 5",   "领域事件 / 事务消息 / 延迟队列(取消订单)")
+  Container(observability, "可观测平台", "Prometheus + Grafana + Loki + Jaeger", "指标 / 日志 / 链路 / 告警")
+  Container(jobScheduler,  "任务调度",   "XXL-JOB",              "夜间结算、对账、归档、报表预聚合")
+}
+
+' ===================== 外部系统 =====================
+System_Ext(payment,  "支付平台",      "微信 / 支付宝 / 银联")
+System_Ext(map,      "地图服务",      "高德 / 百度")
+System_Ext(sms,      "短信网关",      "阿里云通信")
+System_Ext(aiCloud,  "AI 推荐云",     "Anthropic / OpenAI")
+System_Ext(idp,      "OIDC 身份方",   "微信 / Apple")
+
+' ===================== 关系 =====================
+Rel(customer, cdn, "请求 H5/小程序静态资源", "HTTPS")
+Rel(customer, miniProgram, "使用",  "HTTPS")
+Rel(customer, mobileApp,   "使用",  "HTTPS")
+Rel(customer, webH5,       "扫码点单 / 分享", "HTTPS")
+Rel(staff,    staffPwa,    "操作",  "HTTPS")
+Rel(ops,      opsConsole,  "操作",  "HTTPS")
+
+Rel(miniProgram, gateway, "REST + JWT", "HTTPS")
+Rel(mobileApp,   gateway, "REST + JWT", "HTTPS")
+Rel(webH5,       gateway, "REST",       "HTTPS")
+Rel(staffPwa,    gateway, "REST",       "HTTPS")
+Rel(opsConsole,  gateway, "REST",       "HTTPS")
+Rel(gateway,     bff,     "聚合后透传", "HTTPS")
+Rel(gateway,     idp,     "OIDC 登录回调", "HTTPS")
+
+Rel(bff, memberSvc,     "用户与积分", "REST/JSON")
+Rel(bff, reservationSvc,"预约/排号",  "REST/JSON")
+Rel(bff, orderSvc,      "下单/支付",  "REST/JSON")
+Rel(bff, storeSvc,      "门店/桌位",  "REST/JSON")
+Rel(bff, catSvc,        "猫咪档案",   "REST/JSON")
+Rel(bff, recSvc,        "推荐结果",   "gRPC")
+Rel(bff, opsAnalytics,  "看板/报表",  "REST/JSON")
+
+Rel(reservationSvc, storeSvc,  "查询桌位/锁定时段", "REST/JSON")
+Rel(reservationSvc, memberSvc, "校验会员/扣减权益", "REST/JSON")
+Rel(orderSvc,       payIntegSvc,"创建支付单",       "REST/JSON")
+Rel(payIntegSvc,    payment,    "聚合支付 API",     "HTTPS")
+Rel(notifySvc,      sms,        "短信下发",         "HTTPS")
+Rel(storeSvc,       map,        "地理位置反解析",    "HTTPS")
+Rel(recSvc,         aiCloud,    "调用 LLM 推理",    "HTTPS · gRPC")
+
+Rel(memberSvc,    memberDb,    "JDBC")
+Rel(reservationSvc,reservationDb,"JDBC")
+Rel(orderSvc,     orderDb,     "JDBC")
+Rel(storeSvc,     storeDb,     "JDBC + PostGIS")
+Rel(catSvc,       catDb,       "Mongo Driver")
+Rel(opsAnalytics, opsDb,       "ES / ClickHouse")
+Rel_R(memberSvc, vault,       "PII 加解密", "gRPC mTLS")
+Rel_R(orderSvc,  vault,       "手机号脱敏", "gRPC mTLS")
+
+Rel(memberSvc,    cache, "Token / 等级缓存", "RESP")
+Rel(reservationSvc,cache,"分布式锁/排号队列", "RESP")
+Rel(orderSvc,     cache, "购物车 / 幂等键",  "RESP")
+
+' 事件驱动
+Rel(reservationSvc, mq, "ReservationCreated/Cancelled", "RocketMQ")
+Rel(orderSvc,       mq, "OrderPaid/Refunded",            "RocketMQ")
+Rel(memberSvc,      mq, "MemberRegistered/LevelChanged", "RocketMQ")
+Rel(catSvc,         mq, "CatFatigueAlerted",             "RocketMQ")
+Rel(mq, notifySvc,     "订阅事件触发通知", "RocketMQ")
+Rel(mq, opsAnalytics,  "订阅事件投影读模型", "RocketMQ")
+Rel(mq, recSvc,        "订单/评分回流",      "RocketMQ")
+
+Rel(jobScheduler, opsAnalytics, "调度日终任务", "HTTP")
+Rel(observability, gateway,        "采集",  "OTel")
+Rel(observability, reservationSvc, "采集",  "OTel")
+Rel(observability, orderSvc,       "采集",  "OTel")
+
+Rel(catSvc, oss, "猫咪照片", "HTTPS / S3")
+Rel(orderSvc, oss, "海报合成", "HTTPS / S3")
+
+note right of mq
+  **事件驱动 + CQRS**
+  • 写侧：聚合根产生领域事件
+  • 读侧：opsAnalytics 投影只读视图
+  • 跨境合规事件经过 Notify/Ops 走过滤管道
+end note
+
+note bottom of gateway
+  **5000 QPS 横向扩容路径**
+  CDN → 网关 ×N → BFF ×N → 微服务 ×N
+  Redis 排号队列削峰，RocketMQ 削写
+end note
+
+@enduml

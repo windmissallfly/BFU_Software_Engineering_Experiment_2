@@ -1,0 +1,115 @@
+@startuml L3_Component_Reservation
+!include C4-PlantUML/C4_Component.puml
+
+title Reservation-Svc 组件视图 —— L3 Component（桌位预约服务）
+
+LAYOUT_WITH_LEGEND()
+LAYOUT_TOP_DOWN()
+
+' 上游 / 下游容器
+Container(gateway,  "API 网关",       "Spring Cloud Gateway")
+Container(bff,      "BFF 聚合层",     "NestJS")
+Container(staffPwa, "店员 PWA",       "React 18")
+ContainerDb(reservationDb, "预约库",   "MySQL 8.0 (分片)")
+ContainerDb(cache,         "Redis 7", "分布式锁 / 排号队列 / 时段位图")
+ContainerQueue(mq,         "RocketMQ 5", "领域事件 / 事务消息 / 延迟队列")
+Container(memberSvc, "Member-Svc", "Spring Boot 3")
+Container(storeSvc,  "Store-Svc",  "Spring Boot 3")
+Container(notifySvc, "Notify-Svc", "Go")
+Container(orderSvc,  "Order-Svc",  "Spring Boot 3")
+
+System_Boundary(rsv, "Reservation-Svc · 桌位预约服务") {
+
+  Component(restCtrl,    "ReservationController",     "Spring MVC",         "REST 入口：/v1/reservations、/holds、/check-in；OpenAPI 契约")
+  Component(staffCtrl,   "StaffOpsController",        "Spring MVC",         "店员核销 / 换桌 / 强制取消的店员侧 API（FR-018, FR-019）")
+  Component(queryCtrl,   "QueueQueryController",      "Spring MVC",         "排号进度查询，命中 Redis 读模型（FR-010）")
+
+  Component(cmdHandler,  "ReserveCommandHandler",     "Spring Service",     "命令编排：参数校验→业务校验→聚合调用→事件发布")
+  Component(cancelHandler,"CancelReservationHandler", "Spring Service",     "退订规则与退款触发（FR-011 距预约>2h 全额退款）")
+  Component(checkInHandler,"CheckInHandler",          "Spring Service",     "扫码核销：状态机切换为「就餐中」")
+
+  Component(domainSvc,   "ReservationDomainService",  "DDD Service",        "聚合根操作、保持桌位时段不变式")
+  Component(slotSvc,     "SlotAvailabilityService",   "DDD Service",        "时段可用性查询，合并 Store-Svc 桌位状态")
+  Component(concurGuard, "ConcurrencyGuard",          "Redisson · RedLock", "桌位+时段维度分布式锁，防止双重预约")
+  Component(saga,        "ReservationSagaCoordinator","Saga · 状态机",      "预约→锁桌→扣权益→支付预占→通知，编排式 Saga")
+  Component(retryPolicy, "RetryPolicy",               "Resilience4j",       "幂等重试 / 熔断 / 限流（NFR-002 5000 QPS）")
+
+  ComponentDb(repo,      "TableSlotRepository",       "Spring Data JPA",    "时段聚合写仓储（持久化预约+时段位图变更）")
+  ComponentDb(reservationRepo,"ReservationRepository","Spring Data JPA",    "Reservation 聚合根 CRUD")
+  ComponentDb(queueModel,"QueueReadModel",            "Redis Sorted Set",   "排号位次只读模型，BFF/前端低延迟读取")
+
+  Component(eventPub,    "DomainEventPublisher",      "RocketMQ Producer",  "发布 ReservationCreated / Cancelled / CheckedIn 事件")
+  Component(eventSub,    "ExternalEventSubscriber",   "RocketMQ Consumer",  "订阅 OrderPaid 完成预约确认；订阅 CatBlackListed 校验拦截")
+
+  Component(antiCorrupt, "MemberACL",                 "Anti-Corruption Layer","防腐层：屏蔽 Member-Svc 协议变更")
+  Component(storeACL,    "StoreACL",                  "Anti-Corruption Layer","桌位/营业日历的协议适配")
+
+  Component(audit,       "AuditLogger",               "Spring AOP",         "敏感操作审计 + Trace-Id 透传（NFR-007 合规留痕）")
+  Component(metrics,     "MetricsExporter",           "Micrometer · OTel",  "P95 RT、Saga 失败率、锁冲突率")
+}
+
+' --- 入口 ---
+Rel(gateway,  restCtrl,  "REST + JWT",      "HTTPS")
+Rel(bff,      restCtrl,  "REST",            "HTTPS")
+Rel(staffPwa, staffCtrl, "REST + JWT",      "HTTPS")
+Rel(bff,      queryCtrl, "REST",            "HTTPS")
+
+' --- Controller → Handler ---
+Rel(restCtrl,  cmdHandler,    "reserveTable(cmd)")
+Rel(restCtrl,  cancelHandler, "cancel(cmd)")
+Rel(staffCtrl, checkInHandler,"checkIn(code)")
+
+' --- Handler → Domain / Saga ---
+Rel(cmdHandler,    domainSvc,   "执行业务规则")
+Rel(cmdHandler,    concurGuard, "尝试加锁")
+Rel(cmdHandler,    saga,        "启动 Saga")
+Rel(cancelHandler, domainSvc,   "状态切换")
+Rel(checkInHandler,domainSvc,   "状态切换")
+Rel(cmdHandler,    retryPolicy, "包装外部调用")
+
+' --- Domain → Repo / Cache ---
+Rel(domainSvc, reservationRepo, "save / load")
+Rel(domainSvc, repo,            "时段位图 CAS")
+Rel(slotSvc,   storeACL,        "查询桌位/营业日历")
+Rel(slotSvc,   queueModel,      "读取实时排号")
+Rel(concurGuard, cache, "RedLock SETNX")
+
+' --- 仓储 → DB ---
+Rel(reservationRepo, reservationDb, "JDBC")
+Rel(repo,            reservationDb, "JDBC")
+Rel(queueModel,      cache,         "RESP")
+
+' --- Saga 调用其它服务 ---
+Rel(saga, antiCorrupt, "扣减/恢复会员权益")
+Rel(antiCorrupt, memberSvc, "REST", "HTTPS")
+Rel(saga, storeACL,    "锁定/释放桌位")
+Rel(storeACL, storeSvc, "REST", "HTTPS")
+Rel(saga, eventPub,    "发布事件 → MQ")
+Rel(saga, retryPolicy, "保护远程调用")
+
+' --- 事件出/入 ---
+Rel(eventPub, mq, "ReservationCreated / Cancelled / CheckedIn", "RocketMQ")
+Rel(mq, eventSub, "OrderPaid / CatBlackListed", "RocketMQ")
+Rel(eventSub, domainSvc, "驱动状态机推进")
+Rel(mq, notifySvc, "Notify-Svc 订阅", "RocketMQ")
+Rel(mq, orderSvc,  "Order-Svc 订阅", "RocketMQ")
+
+' --- 横切 ---
+Rel(restCtrl,  audit,   "AOP 拦截")
+Rel(restCtrl,  metrics, "采集请求指标")
+
+note right of saga
+  **Saga 步骤**
+  ① ReserveSlot     ② DeductMemberRight
+  ③ HoldPaymentPre  ④ EmitReservationCreated
+  失败 → 反向补偿（释放锁/退权益）
+end note
+
+note bottom of concurGuard
+  **5000 QPS 关键点**
+  • Redis 时段位图位运算 O(1)
+  • RedLock 30 ms 超时
+  • 数据库行级排他锁仅在最终提交瞬间持有
+end note
+
+@enduml

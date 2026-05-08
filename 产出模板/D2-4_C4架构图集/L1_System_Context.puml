@@ -1,0 +1,53 @@
+@startuml L1_System_Context
+!include C4-PlantUML/C4_Context.puml
+
+title NekoCafé 智慧餐饮预约平台 —— L1 System Context（系统上下文图）
+
+LAYOUT_WITH_LEGEND()
+LAYOUT_TOP_DOWN()
+
+' ============ 内部用户（Person） ============
+Person(customer,    "顾客 / Customer",       "通过 App / 小程序 / Web 浏览门店、预约桌位、点单与积分兑换")
+Person(staff,       "店员 / Store Staff",     "店内桌位看板、扫码核销、订单分发、换桌操作")
+Person(manager,     "店长 / Store Manager",   "排班、退款审核、单店报表与差评回复")
+Person(keeper,      "猫咪管家 / Cat Keeper",  "录入猫咪健康档案、配置黑名单、关注疲劳预警")
+Person(ops,         "总部运营 / HQ Operations","菜品下发、营销发券、跨店报表、AI 数据分析")
+
+' ============ 被研系统 ============
+System(neko, "NekoCafé 智慧餐饮平台",\
+  "桌位预约 / 点单结算 / 会员积分 / AI 推荐 / 猫咪档案 / 多门店运营\n承诺 P95≤350ms · 5000 QPS · SLA≥99.9%")
+
+' ============ 外部系统（System_Ext） ============
+System_Ext(payment,  "支付平台",       "微信支付 / 支付宝 / 银联云闪付")
+System_Ext(map,      "地图服务",       "高德 / 百度 LBS：定位、距离与门店导航")
+System_Ext(sms,      "短信网关",       "阿里云通信：预约/排号/退款短信回调")
+System_Ext(ai,       "AI 推荐云",      "Anthropic Claude / OpenAI：套餐与桌位偏好打分")
+System_Ext(idp,      "第三方身份提供商", "微信 OpenID / Apple ID / 手机号一键登录")
+System_Ext(oss,      "对象存储 OSS",   "阿里云 OSS：菜品图、猫咪照片、海报合成")
+System_Ext(bi,       "总部 BI 大屏",   "Tableau / FineBT：跨境合规审计与运营看板")
+
+' ============ 关系（Rel） ============
+Rel(customer, neko,   "浏览门店 / 预约 / 点单 / 分享",  "HTTPS · 小程序 / App / Web")
+Rel(staff,    neko,   "桌位看板、核销、换桌",            "HTTPS · 店员 PWA")
+Rel(manager,  neko,   "排班、退款、店长报表",            "HTTPS · 店长后台")
+Rel(keeper,   neko,   "猫咪健康打卡 / 黑名单",           "HTTPS · 管家小程序")
+Rel(ops,      neko,   "营销、菜品、权限、跨店报表",       "HTTPS · 运营控制台")
+
+Rel(neko, payment, "聚合支付下单 / 退款回调",   "HTTPS / 商户 API")
+Rel(neko, map,     "门店定位 / 距离排序",       "HTTPS / RESTful")
+Rel(neko, sms,     "预约确认 / 排号 / 退款短信", "HTTPS · 异步回调")
+Rel(neko, ai,      "套餐与桌位偏好推理",         "HTTPS · gRPC over TLS")
+Rel(neko, idp,     "OAuth2 / OIDC 登录",        "HTTPS · OIDC")
+Rel(neko, oss,     "上传 / 拉取多媒体资源",      "HTTPS · S3 协议")
+Rel(neko, bi,      "运营指标与合规审计推送",      "Kafka Connect")
+
+note bottom of neko
+  **核心质量目标（来源 D1-2）**
+  • NFR-002 高峰 ≥ 5000 QPS
+  • NFR-001 P95 ≤ 350 ms
+  • NFR-004 月可用率 ≥ 99.9%
+  • NFR-006/007 PII 加密 + TLS1.2+
+  • NFR-010 微服务化、按模块独立扩容
+end note
+
+@enduml

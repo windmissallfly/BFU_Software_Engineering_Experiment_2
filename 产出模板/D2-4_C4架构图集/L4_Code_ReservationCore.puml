@@ -1,0 +1,166 @@
+@startuml L4_Code_ReservationCore
+' Level 4 代码图：选定 Reservation-Svc 的核心 —— 「桌位预约聚合」
+' 展示关键类协作、聚合根不变式与并发控制路径
+
+skinparam classAttributeIconSize 0
+skinparam classFontSize 12
+skinparam packageStyle rectangle
+skinparam shadowing false
+hide empty members
+
+title Reservation-Svc · ReservationCore —— L4 Code（核心类协作）
+
+package "interfaces (REST)" <<Rectangle>> {
+  class ReservationController {
+    +reserveTable(req: ReserveTableRequest): ReservationResponse
+    +cancel(id: ReservationId): void
+    +listMine(memberId: MemberId): List<ReservationView>
+  }
+  class ReserveTableRequest <<DTO>> {
+    +memberId: MemberId
+    +storeId: StoreId
+    +tableId: TableId
+    +slotStart: Instant
+    +slotEnd: Instant
+    +catCompanionId: CatId?
+  }
+}
+
+package "application" <<Rectangle>> {
+  class ReserveCommandHandler {
+    -concurrencyGuard: ConcurrencyGuard
+    -domainSvc: ReservationDomainService
+    -saga: ReservationSagaCoordinator
+    -metrics: MetricsExporter
+    +handle(cmd: ReserveTableCommand): ReservationId
+  }
+  class ReserveTableCommand <<Command>> {
+    +memberId: MemberId
+    +tableId: TableId
+    +slot: TimeSlot
+  }
+  class ReservationSagaCoordinator {
+    +start(cmd: ReserveTableCommand): SagaResult
+    +compensate(reservationId: ReservationId): void
+  }
+}
+
+package "domain" <<Rectangle>> {
+  class Reservation <<AggregateRoot>> {
+    -id: ReservationId
+    -memberId: MemberId
+    -tableSlot: TableSlot
+    -status: ReservationStatus
+    -createdAt: Instant
+    +reserve(member, slot): ReservationCreated
+    +cancelBy(member, now): ReservationCancelled
+    +checkIn(staff, code): ReservationCheckedIn
+    -ensureNotOverlapped(): void
+    -ensureCancellable(now): void
+  }
+  class TableSlot <<Entity>> {
+    -tableId: TableId
+    -slot: TimeSlot
+    -version: int
+    +lock(): void
+    +release(): void
+  }
+  class TimeSlot <<ValueObject>> {
+    -start: Instant
+    -end: Instant
+    +overlaps(other): boolean
+    +durationMinutes(): int
+  }
+  enum ReservationStatus {
+    PENDING_PAYMENT
+    CONFIRMED
+    CHECKED_IN
+    CANCELLED
+    EXPIRED
+  }
+  class ReservationDomainService <<DDD Service>> {
+    +reserve(cmd, slot, member): Reservation
+    +cancellableWindow(): Duration
+  }
+
+  package "events" <<Rectangle>> {
+    abstract class DomainEvent {
+      +occurredAt: Instant
+      +eventId: UUID
+      +traceId: String
+    }
+    class ReservationCreated   <<Event>>
+    class ReservationCancelled <<Event>>
+    class ReservationCheckedIn <<Event>>
+    DomainEvent <|-- ReservationCreated
+    DomainEvent <|-- ReservationCancelled
+    DomainEvent <|-- ReservationCheckedIn
+  }
+}
+
+package "infrastructure" <<Rectangle>> {
+  interface ReservationRepository {
+    +save(r: Reservation): void
+    +load(id: ReservationId): Reservation
+  }
+  interface TableSlotRepo {
+    +findActive(tableId, slot): TableSlot
+    +bitmapSet(tableId, slotIdx, version): boolean
+  }
+  class ConcurrencyGuard {
+    -redisson: RedissonClient
+    +tryLock(key: SlotKey, ttl: Duration): SlotLock
+  }
+  class SlotLock <<AutoCloseable>> {
+    -token: String
+    +release(): void
+  }
+  class DomainEventPublisher {
+    -mqProducer: MQProducer
+    +publish(event: DomainEvent): void
+  }
+  class JpaReservationRepo implements ReservationRepository
+  class JpaTableSlotRepo  implements TableSlotRepo
+}
+
+' ============ 关系 ============
+ReservationController --> ReserveCommandHandler : invoke
+ReserveCommandHandler --> ReserveTableCommand   : map(req)
+ReserveCommandHandler --> ConcurrencyGuard      : tryLock(slotKey)
+ConcurrencyGuard      ..> SlotLock              : returns
+ReserveCommandHandler --> ReservationDomainService : reserve(...)
+ReservationDomainService --> Reservation        : new / mutate
+Reservation         o-- TableSlot               : 1..1
+TableSlot           o-- TimeSlot                : 1..1
+Reservation         --> ReservationCreated      : produces
+ReserveCommandHandler --> ReservationSagaCoordinator : start
+ReservationSagaCoordinator --> DomainEventPublisher  : publish
+ReserveCommandHandler --> ReservationRepository : save
+ReservationRepository <|.. JpaReservationRepo
+TableSlotRepo         <|.. JpaTableSlotRepo
+ReservationDomainService --> TableSlotRepo      : bitmapSet (CAS)
+
+note right of ConcurrencyGuard
+  **并发不变式**
+  • Key = (tableId, slotIdx)
+  • RedLock TTL = 30 ms
+  • 释放锁与最终提交在同一事务边界
+end note
+
+note bottom of Reservation
+  **聚合根不变式**
+  ① 任意 (tableId, slot) 同一时刻最多 1 条 CONFIRMED
+  ② cancel 仅当 now < slot.start - 2h（FR-011）
+  ③ checkIn 仅当 status = CONFIRMED
+  ④ 状态机：PENDING_PAYMENT → CONFIRMED → CHECKED_IN
+                                     ↘ CANCELLED / EXPIRED
+end note
+
+note left of ReservationSagaCoordinator
+  **Saga 步骤（编排式）**
+  S1 reserveSlot → S2 deductMemberRight
+  S3 holdPaymentPre → S4 emit ReservationCreated
+  失败时按反向顺序补偿（释放锁 / 退权益 / 取消支付预占）
+end note
+
+@enduml
